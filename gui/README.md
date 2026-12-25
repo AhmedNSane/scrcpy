@@ -37,7 +37,7 @@ then on PATH. You can also copy launcher.py into an extracted Windows release.
 - **Open session** runs scrcpy with the card's exact ADB serial. Multiple
   windows can run together. Close those windows before closing the launcher.
 - **Edit** changes the name and icon. **Forget** removes a disconnected card
-  locally without revoking Android pairing. QSettings stores names, models,
+  locally without revoking Android pairing. Nearby devices stay hidden until you use **Show hidden devices** or they connect again. QSettings stores names, models,
   icons and serials locally. USB, mDNS and IP connections have different
   serials and can appear separately even for the same phone.
 

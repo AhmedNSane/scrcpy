@@ -71,6 +71,22 @@ class Tests(unittest.TestCase):
             self.assertEqual(resolve.call_args.args[1], "studio-test._adb-tls-pairing._tcp.local.")
             self.assertEqual(results.get_nowait(), "10.0.0.5:36999")
 
+    def test_forget_survives_discovery(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
+            "launcher.QSettings", return_value=QSettings(folder + "/hidden.ini", QSettings.Format.IniFormat)
+        ):
+            w = Launcher()
+            w.discovered(True, "adb-A _adb-tls-connect._tcp 10.0.0.2:32000")
+            w.forget_device("10.0.0.2:32000")
+            self.assertEqual(w.device_keys(), [])
+            w.close()
+            w = Launcher()
+            w.discovered(True, "adb-A _adb-tls-connect._tcp 10.0.0.2:34000")
+            self.assertEqual(w.device_keys(), [])
+            w.restore_devices()
+            self.assertEqual(w.device_keys(), ["10.0.0.2:34000"])
+            w.close()
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)

@@ -151,6 +151,7 @@ class Launcher(QWidget):
             self.adb = str(folder / "adb.exe")
         self.columns = 0
         self.nearby = {}
+        self.hidden = set(json.loads(self.settings.value("hidden", "[]")))
         self.pending = None
         self.qr = None
         root = QVBoxLayout(self)
@@ -179,6 +180,8 @@ class Launcher(QWidget):
         row.addWidget(label("My devices", "font-size:20px;font-weight:600"))
         row.addStretch()
         self.count = label("", "color:#99acc1")
+        self.restore = button("Show hidden devices", self.restore_devices)
+        row.addWidget(self.restore)
         row.addWidget(self.count)
         self.scroll = QScrollArea()
         root.addWidget(self.scroll)
@@ -455,6 +458,24 @@ class Launcher(QWidget):
 
         self.run(("mirror", serial), self.client, ["--serial", serial], ended)
 
+    def identity(self, serial):
+        if serial in self.nearby:
+            return ".".join(self.nearby[serial])
+        return self.saved.get(serial, {}).get("service", serial.rstrip("."))
+
+    def forget_device(self, serial):
+        service = self.identity(serial)
+        if serial in self.nearby or service != serial or serial in self.live or "._adb" in serial:
+            self.hidden.add(service)
+        self.saved.pop(serial, None)
+        self.settings.setValue("hidden", json.dumps(sorted(self.hidden)))
+        self.save()
+
+    def restore_devices(self):
+        self.hidden.clear()
+        self.settings.remove("hidden")
+        self.draw()
+
     def edit(self, serial):
         entry = self.saved.get(serial, {})
         dialog = QDialog(self)
@@ -475,13 +496,13 @@ class Launcher(QWidget):
         actions.accepted.connect(dialog.accept)
         actions.rejected.connect(dialog.reject)
         form.addRow(actions)
-        if serial not in self.live:
+        if self.live.get(serial, ("",))[0] in ("", "offline"):
             forget = actions.addButton("Forget", QDialogButtonBox.ButtonRole.DestructiveRole)
             forget.clicked.connect(lambda: dialog.done(2))
         result = dialog.exec()
         target = address.text().strip()
         if result == 2:
-            self.saved.pop(serial, None)
+            self.forget_device(serial)
         elif result == 1:
             if target != serial:
                 if not endpoint(target) or target in self.saved:
@@ -510,6 +531,7 @@ class Launcher(QWidget):
         online = sum(state == "device" for state, _ in self.live.values())
         self.count.setText(f"{online} online")
         serials = self.device_keys()
+        self.restore.setVisible(bool(self.hidden))
         if not serials:
             self.grid.addWidget(label("Connect a USB device with USB debugging enabled, or pair over Wi-Fi.",
                                       "color:#a5b7cb;padding:16px 0"), 0, 0, 1, self.columns)
@@ -536,7 +558,18 @@ class Launcher(QWidget):
                 serials.append(key)
         if changed:
             self.settings.setValue("devices", json.dumps(self.saved))
-        return serials
+        visible = []
+        before = self.hidden.copy()
+        for serial in serials:
+            key = self.identity(serial)
+            if self.live.get(serial, ("",))[0] == "device":
+                self.hidden.discard(key)
+                self.hidden.discard(serial)
+            if key not in self.hidden and serial not in self.hidden:
+                visible.append(serial)
+        if before != self.hidden:
+            self.settings.setValue("hidden", json.dumps(sorted(self.hidden)))
+        return visible
 
     def card(self, serial):
         entry = self.saved.get(serial, {})
