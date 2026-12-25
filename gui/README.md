@@ -6,7 +6,7 @@ An optional Qt 6 launcher. Install Python 3.10+, scrcpy and Android SDK
 Platform Tools. From the repository root run
 
 ```sh
-python -m pip install "PySide6>=6.6,<7"
+python -m pip install "PySide6>=6.6,<7" "segno>=1.6,<2"
 python gui/launcher.py
 ```
 
@@ -17,7 +17,16 @@ then on PATH. You can also copy launcher.py into an extracted Windows release.
 ## Using devices
 
 - For USB, enable USB debugging and approve the computer on Android.
-- For Android 11+ wireless debugging, use **Pair device** once with the
+- For Android 11+ wireless debugging, click **Pair with QR** and use
+  **Pair device with QR code** on Android. Scan within two minutes. Keep the
+  pairing screen open until pairing finishes. ADB mDNS discovery must work
+  between the phone and computer. The launcher matches the temporary QR
+  service name and looks up the separate TLS connection port after pairing.
+- **Nearby** cards use advertised addresses. Press **Connect** or **Reconnect**
+  to use the current port. Saved names follow the same advertised service
+  when its port changes. Legacy TCP devices appear too, but the launcher
+  never switches a phone into legacy mode.
+- Alternatively use **Pair with code** with the
   address and code from **Pair device with pairing code**. ADB manages trust.
   The launcher sends the code through standard input and does not save it.
 - If ADB does not discover the paired device, use **Connect** with the IPv4

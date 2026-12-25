@@ -32,6 +32,34 @@ class Tests(unittest.TestCase):
             self.assertIsNone(endpoint(invalid))
         self.assertEqual(endpoint(" 10.0.0.1:34567 "), "10.0.0.1:34567")
 
+    def test_qr_and_port_changes(self):
+        from unittest.mock import Mock
+        from launcher import pairing_image
+        self.assertFalse(pairing_image("studio-test", "one-time").isNull())
+        with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
+            "launcher.QSettings", return_value=QSettings(folder + "/qr.ini", QSettings.Format.IniFormat)
+        ):
+            w = Launcher()
+            w.run = Mock()
+            w.qr = ("studio-test", "one-time", Mock(), Mock())
+            w.discovered(True, "other _adb-tls-pairing._tcp 10.0.0.1:30001")
+            w.run.assert_not_called()
+            w.discovered(True, "studio-test _adb-tls-pairing._tcp 10.0.0.2:30002")
+            args = w.run.call_args.args
+            self.assertEqual(args[2], ["pair", "10.0.0.2:30002"])
+            self.assertEqual(args[4], "one-time")
+            args[3](True, "Successfully paired to 10.0.0.2:30002")
+            w.discovered(True, "adb-A _adb._tcp 10.0.0.2:5555")
+            self.assertEqual(w.run.call_count, 1)
+            w.discovered(True, "adb-B _adb-tls-connect._tcp 10.0.0.2:31000")
+            self.assertEqual(w.run.call_args.args[2], ["connect", "10.0.0.2:31000"])
+            w.saved["10.0.0.2:31000"] = {"name": "Desk"}
+            w.draw()
+            w.discovered(True, "adb-B _adb-tls-connect._tcp 10.0.0.2:32000")
+            self.assertEqual(w.saved["10.0.0.2:32000"]["name"], "Desk")
+            self.assertNotIn("10.0.0.2:31000", w.saved)
+            w.close()
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)

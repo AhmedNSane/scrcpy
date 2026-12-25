@@ -6,6 +6,10 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import secrets
+import time
+
+import segno
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QTimer
 from PySide6.QtGui import QIcon, QPainter, QPen, QColor, QPixmap
@@ -35,6 +39,29 @@ def endpoint(value):
     except ValueError:
         pass
     return None
+
+
+def services(output):
+    result = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        name, kind, address = parts
+        kind = kind.rstrip(".")
+        if kind in ("_adb-tls-connect._tcp", "_adb-tls-pairing._tcp", "_adb._tcp") and endpoint(address):
+            result[(name, kind)] = address
+    return result
+
+
+def pairing_image(name, password):
+    qr = segno.make_qr(f"WIFI:T:ADB;S:{name};P:{password};;")
+    image = QPixmap()
+    from io import BytesIO
+    buffer = BytesIO()
+    qr.save(buffer, kind="png", scale=7, border=4)
+    image.loadFromData(buffer.getvalue())
+    return image
 
 
 def devices(output):
@@ -97,7 +124,14 @@ class Launcher(QWidget):
         self.jobs = {}
         self.adb = executable("adb")
         self.client = executable("scrcpy")
+        if getattr(sys, "frozen", False):
+            folder = Path(sys.executable).parent
+            self.client = str(folder / "scrcpy-cli.exe")
+            self.adb = str(folder / "adb.exe")
         self.columns = 0
+        self.nearby = {}
+        self.pending = None
+        self.qr = None
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(16)
@@ -106,7 +140,8 @@ class Launcher(QWidget):
         header.addWidget(label("scrcpy", "font-size:24px;font-weight:700;color:#69dfcf"))
         header.addStretch()
         header.addWidget(button("Refresh", self.scan))
-        header.addWidget(button("Pair device", self.pair))
+        header.addWidget(button("Pair with code", self.pair))
+        header.addWidget(button("Pair with QR", self.show_qr, True))
         bar = QHBoxLayout()
         root.addLayout(bar)
         self.address = QLineEdit()
@@ -165,7 +200,7 @@ class Launcher(QWidget):
                 result = result.replace(secret, "******")
             proc.deleteLater()
             done(ok, error or result)
-            if key[0] != "scan":
+            if key[0] not in ("scan", "mdns"):
                 self.draw()
                 self.scan()
 
@@ -185,11 +220,89 @@ class Launcher(QWidget):
             timeout.timeout.connect(proc.kill)
             timeout.start(30000)
         proc.start(program, args)
-        if key[0] != "scan":
+        if key[0] not in ("scan", "mdns"):
             self.draw()
 
     def scan(self):
         self.run(("scan", ""), self.adb, ["devices", "-l"], self.scanned)
+
+        self.discover()
+
+    def discover(self):
+        self.run(("mdns", ""), self.adb, ["mdns", "services"], self.discovered)
+
+    def show_qr(self):
+        if any(key[0] == "pair" for key in self.jobs):
+            self.notice.setText("Waiting for the current pairing attempt to finish.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Pair with QR")
+        box = QVBoxLayout(dialog)
+        box.addWidget(label("On Android, open Developer options → Wireless debugging."))
+        box.addWidget(label("Choose “Pair device with QR code” and scan below."))
+        name = "studio-" + secrets.token_hex(6)
+        password = secrets.token_hex(12)
+        image = QLabel()
+        image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        image.setPixmap(pairing_image(name, password))
+        box.addWidget(image)
+        status = label("Waiting for scan on the same Wi-Fi network…")
+        box.addWidget(status)
+        box.addWidget(button("Cancel", dialog.reject))
+        self.qr = (name, password, dialog, status)
+        poll = QTimer(dialog)
+        poll.timeout.connect(self.discover)
+        poll.start(1000)
+        expiry = QTimer(dialog)
+        expiry.setSingleShot(True)
+        expiry.timeout.connect(dialog.reject)
+        expiry.start(120000)
+        dialog.exec()
+        if not expiry.isActive():
+            self.notice.setText("QR expired. Open Pair with QR for a fresh code.")
+        self.qr = None
+        poll.stop()
+        dialog.deleteLater()
+
+    def discovered(self, ok, output):
+        if not ok:
+            if self.qr:
+                self.qr[3].setText("ADB discovery unavailable. Try pairing with a code.")
+            return
+        records = services(output)
+        if self.qr:
+            name, password, dialog, status = self.qr
+            target = records.get((name, "_adb-tls-pairing._tcp"))
+            if target:
+                self.qr = None
+                dialog.accept()
+                self.start_pair(target, password)
+        nearby = {addr: (name, kind) for (name, kind), addr in records.items()
+                  if kind != "_adb-tls-pairing._tcp"}
+        if self.nearby != nearby:
+            self.nearby = nearby
+            self.draw()
+        if self.pending:
+            host, deadline = self.pending
+            if time.monotonic() > deadline:
+                self.pending = None
+                self.notice.setText("Paired. Use Connect on the device card when it appears.")
+                return
+            for addr, (name, kind) in nearby.items():
+                if kind == "_adb-tls-connect._tcp" and addr.split(":")[0] == host:
+                    self.pending = None
+                    if self.online_key(addr):
+                        self.notice.setText("Paired and connected.")
+                    else:
+                        self.connect_device(addr)
+                    break
+
+    def online_key(self, addr):
+        name, kind = self.nearby[addr]
+        for key in (addr, f"{name}.{kind}", f"{name}.{kind}."):
+            if self.live.get(key, ("",))[0] == "device":
+                return key
+        return None
 
     def scanned(self, ok, output):
         if not ok or "List of devices attached" not in output:
@@ -227,7 +340,7 @@ class Launcher(QWidget):
                 self.notice.setText(f"Connected to {target}")
             else:
                 self.notice.setText((output[-240:] or "Connection failed.") +
-                                    " Check the current connection port on Android.")
+                                    " If the phone does not trust this PC, use Pair with QR.")
 
         self.run(("connect", target), self.adb, ["connect", target], connected)
 
@@ -255,16 +368,25 @@ class Launcher(QWidget):
         form.addRow(buttons)
         if dialog.exec():
             target = endpoint(address.text())
-            self.notice.setText("Pairing…")
-
-            def paired(ok, output):
-                if ok and "Successfully paired" in output:
-                    self.notice.setText("Paired. If the device does not appear, enter the connection address from Wireless debugging.")
-                else:
-                    self.notice.setText(output[-240:] or "Pairing failed. Try a fresh pairing code.")
-
-            self.run(("pair", target), self.adb, ["pair", target], paired, code.text())
+            self.start_pair(target, code.text())
         dialog.deleteLater()
+
+    def start_pair(self, target, password):
+        self.pending = None
+        self.notice.setText(f"Pairing with {target}…")
+
+        def paired(ok, output):
+            if ok and "Successfully paired" in output:
+                self.notice.setText("Paired. Looking for the connection port…")
+                self.pending = (target.split(":")[0], time.monotonic() + 30)
+            else:
+                detail = output.replace("Enter pairing code:", "").strip()
+                self.notice.setText(
+                    f"Pairing failed at {target}. Keep the phone’s pairing screen open "
+                    "and check that Wi-Fi allows devices to reach each other. "
+                    + detail[-180:])
+
+        self.run(("pair", target), self.adb, ["pair", target], paired, password)
 
     def mirror(self, serial):
         if self.live.get(serial, ("",))[0] != "device":
@@ -310,6 +432,8 @@ class Launcher(QWidget):
                     self.notice.setText("Use a valid IPv4 address and port that is not already saved.")
                     return
                 self.saved.pop(serial, None)
+            if target != serial:
+                entry.pop("service", None)
             self.saved[target] = dict(entry, name=name.text().strip(), kind=kind.currentText())
         dialog.deleteLater()
         self.save()
@@ -329,12 +453,34 @@ class Launcher(QWidget):
             self.grid.setColumnStretch(col, int(col < self.columns))
         online = sum(state == "device" for state, _ in self.live.values())
         self.count.setText(f"{online} online")
-        serials = list(dict.fromkeys([*self.live, *self.saved]))
+        serials = self.device_keys()
         if not serials:
             self.grid.addWidget(label("Connect a USB device with USB debugging enabled, or pair over Wi-Fi.",
                                       "color:#a5b7cb;padding:16px 0"), 0, 0, 1, self.columns)
         for i, serial in enumerate(serials):
             self.grid.addWidget(self.card(serial), i//self.columns, i%self.columns)
+
+    def device_keys(self):
+        changed = False
+        serials = list(dict.fromkeys([*self.live, *self.saved]))
+        for addr, (name, kind) in self.nearby.items():
+            key = self.online_key(addr) or addr
+            service = f"{name}.{kind}"
+            for old in list(self.saved):
+                if old == key or old in self.live or (old in self.nearby and old != addr):
+                    continue
+                if old in (addr, service, service + ".") or self.saved[old].get("service") == service:
+                    self.saved[key] = {**self.saved.pop(old), **self.saved.get(key, {})}
+                    changed = True
+                    serials.remove(old)
+            if key in self.saved and self.saved[key].get("service") != service:
+                self.saved[key]["service"] = service
+                changed = True
+            if key not in serials:
+                serials.append(key)
+        if changed:
+            self.settings.setValue("devices", json.dumps(self.saved))
+        return serials
 
     def card(self, serial):
         entry = self.saved.get(serial, {})
@@ -353,6 +499,8 @@ class Launcher(QWidget):
         row.addWidget(glyph)
         row.addStretch()
         status = "Online" if ready else state.capitalize()
+        if serial in self.nearby and state == "disconnected":
+            status = "Nearby"
         row.addWidget(label("●  " + status, "color:" + ("#68dcce" if ready else "#aab6c6")))
         box.addLayout(row)
         title = entry.get("name") or model or entry.get("model") or "Android device"
@@ -370,6 +518,10 @@ class Launcher(QWidget):
             "unauthorized": "Approve on device",
             "disconnected": "Waiting for ADB",
         }.get(state, "Check device")
+        if reconnect and serial not in self.saved:
+            caption = "Connect"
+        if ("connect", serial) in self.jobs:
+            caption = "Connecting…"
         action = button("In session" if running else caption,
                         lambda: self.connect_device(serial) if reconnect else self.mirror(serial),
                         ready and not running)
