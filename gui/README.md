@@ -14,6 +14,22 @@ Set the SCRCPY and ADB environment variables to executable paths if needed.
 Otherwise the launcher looks beside the script, in the repository root and
 then on PATH. You can also copy launcher.py into an extracted Windows release.
 
+## Per-device streaming settings
+
+Choose **Edit → Streaming** on a card. Save a preset or adjust the longest
+edge, video bitrate, frame rate, codec and audio forwarding individually.
+Changes apply when you next open a session. Select **scrcpy defaults** to reset.
+Zero restores the default for a numeric field. The longest edge preserves
+aspect ratio, so a 640 px cap gives 640 × 360 on a 16:9 TV.
+
+| Preset | Longest edge | Video bitrate | FPS cap | Audio |
+| --- | ---: | ---: | ---: | --- |
+| TV · 360p | 640 px | 1 Mbps | 20 | Off |
+| Balanced · 720p | 1280 px | 4 Mbps | 30 | Default |
+| High quality · 1080p | 1920 px | 8 Mbps | 60 | Default |
+
+![Streaming preferences](settings.png)
+
 ## Automatic Wi-Fi reconnection
 
 Keep the launcher running or reopen it after a reboot. Once an encrypted

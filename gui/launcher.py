@@ -19,7 +19,7 @@ from PySide6.QtGui import QIcon, QPainter, QPen, QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QSpinBox, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 
@@ -140,6 +140,86 @@ def label(text, style=""):
     item.setTextFormat(Qt.TextFormat.PlainText)
     item.setStyleSheet(style)
     return item
+
+
+PRESETS = {
+    "scrcpy defaults": {},
+    "TV · 360p": {"size": 640, "rate": 1000, "fps": 20, "codec": "h264", "mute": True},
+    "Balanced · 720p": {"size": 1280, "rate": 4000, "fps": 30},
+    "High quality · 1080p": {"size": 1920, "rate": 8000, "fps": 60},
+}
+
+
+def stream_args(profile):
+    args = []
+    for field, flag, suffix in (("size", "max-size", ""), ("rate", "video-bit-rate", "K"),
+                                ("fps", "max-fps", ""), ("codec", "video-codec", "")):
+        if profile.get(field):
+            args.append(f"--{flag}={profile[field]}{suffix}")
+    if profile.get("mute"):
+        args.append("--no-audio")
+    return args
+
+
+class StreamControls:
+    def __init__(self, form, profile):
+        form.addRow(label("Streaming", "color:#68dcce;font-size:16px;font-weight:600"))
+        self.preset = QComboBox()
+        self.preset.addItems([*PRESETS, "Custom"])
+        form.addRow("Preset", self.preset)
+        self.fields = {}
+        for key, title, unit, limit, step in (
+            ("size", "Longest edge", " px", 8192, 160),
+            ("rate", "Video bitrate", " kbps", 200000, 500),
+            ("fps", "Frame rate", " fps", 240, 5),
+        ):
+            spin = QSpinBox()
+            spin.setRange(0, limit)
+            spin.setSingleStep(step)
+            spin.setSuffix(unit)
+            spin.setSpecialValueText("Default")
+            spin.valueChanged.connect(self.refresh)
+            self.fields[key] = spin
+            form.addRow(title, spin)
+        self.codec = QComboBox()
+        self.codec.addItems(["Default", "H.264", "H.265", "AV1", "VP8", "VP9"])
+        self.codec.currentIndexChanged.connect(self.refresh)
+        form.addRow("Video codec", self.codec)
+        self.mute = QCheckBox("Disable audio forwarding")
+        self.mute.toggled.connect(self.refresh)
+        form.addRow(self.mute)
+        self.note = label("", "color:#aab6c6;font-size:13px")
+        form.addRow(self.note)
+        self.preset.activated.connect(self.choose)
+        self.load(profile)
+
+    def choose(self, index):
+        name = self.preset.itemText(index)
+        if name in PRESETS:
+            self.load(PRESETS[name])
+
+    def load(self, profile):
+        for key, field in self.fields.items():
+            field.setValue(profile.get(key, 0))
+        self.codec.setCurrentIndex(["", "h264", "h265", "av1", "vp8", "vp9"].index(
+            profile.get("codec", "")))
+        self.mute.setChecked(profile.get("mute", False))
+        self.refresh()
+
+    def values(self):
+        result = {k: v.value() for k, v in self.fields.items() if v.value()}
+        if self.codec.currentIndex():
+            result["codec"] = self.codec.currentText().lower().replace(".", "")
+        if self.mute.isChecked():
+            result["mute"] = True
+        return result
+
+    def refresh(self):
+        profile = self.values()
+        self.preset.setCurrentText(next((n for n, v in PRESETS.items() if v == profile), "Custom"))
+        size = profile.get("size")
+        hint = f"Up to {size} × {round(size * 9 / 16)} on 16:9" if size else "Native resolution"
+        self.note.setText(hint + "  •  Applies to the next session")
 
 
 class Launcher(QWidget):
@@ -557,7 +637,8 @@ class Launcher(QWidget):
             if not ok:
                 self.notice.setText(f"{serial} • " + (output[-350:] or "Session ended unexpectedly."))
 
-        self.run(("mirror", serial), self.client, ["--serial", serial], ended)
+        args = ["--serial", serial] + stream_args(self.saved.get(serial, {}).get("stream", {}))
+        self.run(("mirror", serial), self.client, args, ended)
 
     def identity(self, serial):
         if serial in self.nearby:
@@ -598,6 +679,7 @@ class Launcher(QWidget):
         address = QLineEdit(serial)
         if endpoint(serial) and serial not in self.live:
             form.addRow("Connection address", address)
+        stream = StreamControls(form, entry.get("stream", {}))
         actions = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
                                    QDialogButtonBox.StandardButton.Cancel)
         actions.accepted.connect(dialog.accept)
@@ -620,7 +702,8 @@ class Launcher(QWidget):
                 entry.pop("service", None)
             if service in self.autojoin:
                 self.set_autojoin(service, auto.isChecked())
-            self.saved[target] = dict(entry, name=name.text().strip(), kind=kind.currentText())
+            self.saved[target] = dict(entry, name=name.text().strip(), kind=kind.currentText(),
+                                      stream=stream.values())
         dialog.deleteLater()
         self.save()
 
@@ -711,6 +794,18 @@ class Launcher(QWidget):
             item.setMaximumWidth(max(185, (self.width()-84)//self.columns-52))
             item.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             box.addWidget(item)
+        profile = entry.get("stream")
+        if profile:
+            summary = []
+            if profile.get("size"):
+                summary.append(f"{profile['size']} px")
+            if profile.get("rate"):
+                summary.append(f"{profile['rate']/1000:g} Mbps")
+            if profile.get("fps"):
+                summary.append(f"{profile['fps']} fps")
+            if not summary:
+                summary.append("Custom stream")
+            box.addWidget(label("  ·  ".join(summary), "color:#68dcce;font-size:12px"))
         controls = QHBoxLayout()
         box.addLayout(controls)
         reconnect = bool(endpoint(serial)) and state in ("disconnected", "offline")
@@ -753,6 +848,7 @@ QScrollArea { border:none }
 QFrame#tile { background:#192331; border:1px solid #2b394c; border-radius:16px }
 QFrame#tile:hover { border-color:#4c7184 }
 QLabel { background:transparent }
+QSpinBox { padding:5px; background:#253347; border:1px solid #34465f; border-radius:5px }
 QPushButton,QLineEdit,QComboBox { padding:9px 13px; border-radius:8px;
  background:#253347; border:1px solid #34465f }
 QLineEdit { background:#161f2c; selection-background-color:#26796f }

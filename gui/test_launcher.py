@@ -146,6 +146,36 @@ adb-C _adb._tcp 10.0.0.3:5555"""
             self.assertNotIn(service, w.autojoin)
             w.close()
 
+    def test_stream_settings(self):
+        from unittest.mock import Mock
+        from launcher import QFormLayout, StreamControls, PRESETS, stream_args
+        layout = QFormLayout()
+        fields = StreamControls(layout, {})
+        fields.choose(1)
+        self.assertEqual(fields.values(), PRESETS["TV · 360p"])
+        fields.fields["fps"].setValue(24)
+        self.assertEqual(fields.preset.currentText(), "Custom")
+        with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
+            "launcher.QSettings", return_value=QSettings(folder + "/stream.ini", QSettings.Format.IniFormat)
+        ):
+            w = Launcher()
+            w.saved["10.0.0.2:32000"] = {"stream": fields.values(), "service": "adb-A._adb-tls-connect._tcp"}
+            w.save()
+            w.close()
+            w = Launcher()
+            w.run = Mock()
+            w.discovered(True, "adb-A _adb-tls-connect._tcp 10.0.0.2:34000")
+            w.live = {"10.0.0.2:34000": ("device", "TV"), "usb1": ("device", "Phone")}
+            w.mirror("10.0.0.2:34000")
+            self.assertEqual(w.run.call_args.args[2], ["--serial", "10.0.0.2:34000",
+                "--max-size=640", "--video-bit-rate=1000K", "--max-fps=24",
+                "--video-codec=h264", "--no-audio"])
+            w.mirror("usb1")
+            self.assertEqual(w.run.call_args.args[2], ["--serial", "usb1"])
+            fields.choose(0)
+            self.assertEqual(stream_args(fields.values()), [])
+            w.close()
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)
