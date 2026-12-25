@@ -5,6 +5,8 @@ their name contains `scrcpy`.**
 
 # scrcpy (v5.2)
 
+This fork includes [scrcpy Devices](gui/README.md), an optional dark Qt 6 launcher for managing multiple Android devices.
+
 <img src="app/data/scrcpy.svg" width="128" height="128" alt="scrcpy" align="right" />
 
 _pronounced "**scr**een **c**o**py**"_
