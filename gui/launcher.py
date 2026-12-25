@@ -17,7 +17,7 @@ import segno
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt, QTimer
 from PySide6.QtGui import QIcon, QPainter, QPen, QColor, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
@@ -160,6 +160,13 @@ class Launcher(QWidget):
             self.adb = str(folder / "adb.exe")
         self.columns = 0
         self.nearby = {}
+        self.retry = {}
+        self.autojoin = json.loads(self.settings.value("autojoin", "{}"))
+        # Older builds recorded models only after ADB reported an online device.
+        for entry in self.saved.values():
+            service = entry.get("service", "")
+            if entry.get("model") and service.endswith("._adb-tls-connect._tcp"):
+                self.autojoin.setdefault(service, True)
         self.hidden = set(json.loads(self.settings.value("hidden", "[]")))
         self.pending = None
         self.qr = None
@@ -365,6 +372,44 @@ class Launcher(QWidget):
                         self.connect_device(addr)
                     break
 
+        self.sync_wireless()
+
+    def set_autojoin(self, service, enabled):
+        if enabled is None:
+            self.autojoin.pop(service, None)
+        else:
+            self.autojoin[service] = enabled
+        self.retry.pop(service, None)
+        self.settings.setValue("autojoin", json.dumps(self.autojoin))
+
+    def sync_wireless(self, connect=True):
+        now = time.monotonic()
+        for addr, (name, kind) in self.nearby.items():
+            if kind != "_adb-tls-connect._tcp":
+                continue
+            service = f"{name}.{kind}"
+            if self.online_key(addr):
+                if service not in self.autojoin:
+                    self.set_autojoin(service, True)
+                self.retry.pop(service, None)
+                continue
+            if (not connect or not self.autojoin.get(service) or service in self.hidden
+                    or addr in self.hidden or ("connect", addr) in self.jobs
+                    or any(job[0] in ("pair", "wifi") for job in self.jobs)):
+                continue
+            previous, due, delay = self.retry.get(service, (None, 0, 0))
+            if previous == addr and now < due:
+                continue
+            delay = min(120, delay * 2) if previous == addr else 8
+            self.retry[service] = (addr, now + delay, delay)
+            self.run(("connect", addr), self.adb, ["connect", addr], self.rejoined)
+
+    def rejoined(self, ok, output):
+        if ok and re.search(r"(?m)^(already )?connected to ", output):
+            self.notice.setText("Wi-Fi reconnected. " + output.splitlines()[-1])
+        elif not self.notice.text() or self.notice.text().startswith("Wi-Fi reconnect"):
+            self.notice.setText("Wi-Fi reconnect pending. Check Wireless debugging and PC authorization.")
+
     def online_key(self, addr):
         name, kind = self.nearby[addr]
         for key in (addr, f"{name}.{kind}", f"{name}.{kind}."):
@@ -383,6 +428,7 @@ class Launcher(QWidget):
         if self.live == current:
             return
         self.live = current
+        self.sync_wireless(connect=False)
         for serial, (state, model) in current.items():
             if state == "device":
                 entry = self.saved.setdefault(serial, {})
@@ -520,6 +566,7 @@ class Launcher(QWidget):
 
     def forget_device(self, serial):
         service = self.identity(serial)
+        self.set_autojoin(service, None)
         if serial in self.nearby or service != serial or serial in self.live or "._adb" in serial:
             self.hidden.add(service)
         self.saved.pop(serial, None)
@@ -543,6 +590,11 @@ class Launcher(QWidget):
         kind.setCurrentText(entry.get("kind", "Phone"))
         form.addRow("Name", name)
         form.addRow("Icon", kind)
+        service = self.identity(serial)
+        auto = QCheckBox("Reconnect automatically over Wi-Fi")
+        if service in self.autojoin:
+            auto.setChecked(self.autojoin[service])
+            form.addRow(auto)
         address = QLineEdit(serial)
         if endpoint(serial) and serial not in self.live:
             form.addRow("Connection address", address)
@@ -566,6 +618,8 @@ class Launcher(QWidget):
                 self.saved.pop(serial, None)
             if target != serial:
                 entry.pop("service", None)
+            if service in self.autojoin:
+                self.set_autojoin(service, auto.isChecked())
             self.saved[target] = dict(entry, name=name.text().strip(), kind=kind.currentText())
         dialog.deleteLater()
         self.save()

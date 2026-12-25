@@ -14,6 +14,19 @@ Set the SCRCPY and ADB environment variables to executable paths if needed.
 Otherwise the launcher looks beside the script, in the repository root and
 then on PATH. You can also copy launcher.py into an extracted Windows release.
 
+## Automatic Wi-Fi reconnection
+
+Keep the launcher running or reopen it after a reboot. Once an encrypted
+ADB device has been online, the launcher remembers its advertised service
+name and connects to the current IPv4 address and port. It checks every
+four seconds and backs off to two minutes after repeated failures. A changed
+endpoint is tried immediately on discovery. Android must still trust this PC
+and advertise Wireless debugging on the same network. Mirroring remains manual.
+
+Use **Edit** on a remembered Wi-Fi card to turn off automatic reconnection
+for that device. **Forget** removes its preference. The launcher never
+automatically connects to unknown services or legacy TCP devices.
+
 ## Using devices
 
 - For USB, enable USB debugging and approve the computer on Android.

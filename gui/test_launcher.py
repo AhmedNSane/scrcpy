@@ -115,6 +115,37 @@ adb-two-xyz _adb-tls-connect._tcp 10.0.0.4:32222"""
             self.assertIn("Wi-Fi verified", w.notice.text())
             w.close()
 
+    def test_autojoin(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
+            "launcher.QSettings", return_value=QSettings(folder + "/auto.ini", QSettings.Format.IniFormat)
+        ):
+            w = Launcher()
+            w.run = Mock()
+            service = "adb-A._adb-tls-connect._tcp"
+            w.discovered(True, "adb-A _adb-tls-connect._tcp 10.0.0.2:32000")
+            w.run.assert_not_called()
+            w.scanned(True, "List of devices attached\n10.0.0.2:32000 device model:Phone")
+            self.assertTrue(w.autojoin[service])
+            w.close()
+            w = Launcher()
+            w.run = Mock()
+            records = """adb-A _adb-tls-connect._tcp 10.0.0.5:33000
+adb-B _adb-tls-connect._tcp 10.0.0.2:32000
+adb-C _adb._tcp 10.0.0.3:5555"""
+            w.discovered(True, records)
+            w.discovered(True, records)
+            self.assertEqual(w.run.call_count, 1)
+            self.assertEqual(w.run.call_args.args[2], ["connect", "10.0.0.5:33000"])
+            w.discovered(True, records.replace("33000", "34000"))
+            self.assertEqual(w.run.call_count, 2)
+            w.set_autojoin(service, False)
+            w.discovered(True, records)
+            self.assertEqual(w.run.call_count, 2)
+            w.forget_device("10.0.0.5:33000")
+            self.assertNotIn(service, w.autojoin)
+            w.close()
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)
