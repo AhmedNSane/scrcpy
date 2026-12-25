@@ -17,6 +17,12 @@ then on PATH. You can also copy launcher.py into an extracted Windows release.
 ## Using devices
 
 - For USB, enable USB debugging and approve the computer on Android.
+- With USB authorized, enable Wireless debugging and press **Switch to Wi-Fi**
+  on the USB card before starting a session. The launcher matches the phone's
+  serial and IPv4 address against encrypted ADB services. Once the wireless
+  serial is verified, unplug USB and open the Wi-Fi card. If your device
+  does not advertise a matching service or accept USB trust, use QR pairing.
+  The button does not enable legacy TCP mode or transfer a running session.
 - For Android 11+ wireless debugging, click **Pair with QR** and use
   **Pair device with QR code** on Android. Scan within two minutes. Keep the
   pairing screen open until pairing finishes. The launcher uses both ADB and direct Zeroconf lookup. Multicast DNS must work

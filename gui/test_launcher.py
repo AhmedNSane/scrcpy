@@ -87,6 +87,34 @@ class Tests(unittest.TestCase):
             self.assertEqual(w.device_keys(), ["10.0.0.2:34000"])
             w.close()
 
+    def test_switch_wifi(self):
+        from launcher import wireless_target, services
+        addresses = "30: wlan0 inet 10.0.0.3/24"
+        records = """adb-one-xyz _adb-tls-connect._tcp 10.0.0.3:39999
+adb-one-xxx _adb._tcp 10.0.0.3:5555
+adb-two-xyz _adb-tls-connect._tcp 10.0.0.4:32222"""
+        self.assertIsNone(wireless_target("two", addresses, services(records)))
+        self.assertIsNone(wireless_target("one", addresses, services(records +
+                          "\nadb-one-abc _adb-tls-connect._tcp 10.0.0.3:33333")))
+        with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
+            "launcher.QSettings", return_value=QSettings(folder + "/wifi.ini", QSettings.Format.IniFormat)
+        ):
+            w = Launcher()
+            calls = []
+            replies = iter([addresses, records, "connected to 10.0.0.3:39999", "one"])
+
+            def simulate(key, program, args, done):
+                calls.append(args)
+                done(True, next(replies))
+
+            w.run = simulate
+            w.switch_wifi("one")
+            self.assertEqual(calls[0][:2], ["-s", "one"])
+            self.assertEqual(calls[2], ["connect", "10.0.0.3:39999"])
+            self.assertEqual(calls[3][:2], ["-s", "10.0.0.3:39999"])
+            self.assertIn("Wi-Fi verified", w.notice.text())
+            w.close()
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)

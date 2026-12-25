@@ -85,6 +85,15 @@ def pairing_image(name, password):
     return image
 
 
+def wireless_target(serial, addresses, records):
+    hosts = set(re.findall(r"\binet\s+([0-9.]+)/", addresses))
+    candidates = [addr for (name, kind), addr in records.items()
+                  if kind == "_adb-tls-connect._tcp"
+                  and name.rpartition("-")[0] == "adb-" + serial
+                  and addr.split(":")[0] in hosts]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def devices(output):
     found = {}
     for line in output.splitlines():
@@ -385,6 +394,52 @@ class Launcher(QWidget):
         self.settings.setValue("devices", json.dumps(self.saved))
         self.draw()
 
+    def switch_wifi(self, serial):
+        key = ("wifi", serial)
+        self.notice.setText(f"Finding encrypted Wi-Fi for {serial}…")
+
+        def addresses_ready(ok, addresses):
+            if not ok or "inet " not in addresses:
+                self.notice.setText("Keep USB connected, authorize debugging and join Wi-Fi.")
+                return
+
+            def discovered(ok, output):
+                records = services(output) if ok else {}
+                target = wireless_target(serial, addresses, records)
+                if not target:
+                    self.notice.setText("No unique encrypted service matched this phone. "
+                                        "Enable Wireless debugging on the same network and retry.")
+                    return
+                self.discovered(True, output)
+                online = self.online_key(target)
+
+                def verified(ok, identity):
+                    if ok and identity == serial:
+                        self.notice.setText(f"Wi-Fi verified for {serial} at {target}. "
+                                            "You can unplug USB and open the Wi-Fi card.")
+                    else:
+                        self.notice.setText("Could not verify the wireless device. Keep USB connected.")
+
+                def connected(ok, result):
+                    if not ok or not re.search(r"(?m)^(already )?connected to ", result):
+                        self.notice.setText(f"Wi-Fi connection failed for {serial}. "
+                                            "Check USB authorization and Wireless debugging. "
+                                            + result[-140:])
+                        return
+                    self.run(key, self.adb, ["-s", online or target, "shell", "getprop",
+                                             "ro.serialno"], verified)
+
+                if online:
+                    self.run(key, self.adb, ["-s", online, "shell", "getprop",
+                                             "ro.serialno"], verified)
+                else:
+                    self.run(key, self.adb, ["connect", target], connected)
+
+            self.run(key, self.adb, ["mdns", "services"], discovered)
+
+        self.run(key, self.adb, ["-s", serial, "shell", "ip", "-4", "-o", "addr", "show"],
+                 addresses_ready)
+
     def connect_device(self, serial=None):
         target = endpoint(serial or self.address.text())
         if not target:
@@ -588,6 +643,8 @@ class Launcher(QWidget):
         row.addWidget(glyph)
         row.addStretch()
         status = "Online" if ready else state.capitalize()
+        if ready and (endpoint(serial) or "._adb" in serial):
+            status = "Wi-Fi online"
         if serial in self.nearby and state == "disconnected":
             status = "Nearby"
         row.addWidget(label("●  " + status, "color:" + ("#68dcce" if ready else "#aab6c6")))
@@ -617,6 +674,10 @@ class Launcher(QWidget):
         action.setEnabled((ready or reconnect) and not running and ("connect", serial) not in self.jobs)
         controls.addWidget(action, 1)
         controls.addWidget(button("Edit", lambda: self.edit(serial)))
+        if ready and not endpoint(serial) and "._adb" not in serial and not serial.startswith("emulator-"):
+            switch = button("Switch to Wi-Fi", lambda: self.switch_wifi(serial))
+            switch.setEnabled(not running and ("wifi", serial) not in self.jobs)
+            box.addWidget(switch)
         return tile
 
     def closeEvent(self, event):
