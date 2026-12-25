@@ -60,6 +60,17 @@ class Tests(unittest.TestCase):
             self.assertNotIn("10.0.0.2:31000", w.saved)
             w.close()
 
+    def test_direct_lookup(self):
+        from launcher import resolve_pairing, SimpleQueue, threading
+        results = SimpleQueue()
+        with patch("launcher.Zeroconf") as zc:
+            resolve = zc.return_value.__enter__.return_value.get_service_info
+            resolve.return_value.parsed_addresses.return_value = ["10.0.0.5"]
+            resolve.return_value.port = 36999
+            resolve_pairing("studio-test", threading.Event(), results)
+            self.assertEqual(resolve.call_args.args[1], "studio-test._adb-tls-pairing._tcp.local.")
+            self.assertEqual(results.get_nowait(), "10.0.0.5:36999")
+
     def test_sessions(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(Launcher, "scan"), patch(
             "launcher.QSettings", return_value=QSettings(folder + "/test.ini", QSettings.Format.IniFormat)

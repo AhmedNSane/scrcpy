@@ -8,6 +8,9 @@ import shutil
 import sys
 import secrets
 import time
+import threading
+from queue import SimpleQueue
+from zeroconf import Zeroconf, IPVersion
 
 import segno
 
@@ -52,6 +55,24 @@ def services(output):
         if kind in ("_adb-tls-connect._tcp", "_adb-tls-pairing._tcp", "_adb._tcp") and endpoint(address):
             result[(name, kind)] = address
     return result
+
+
+def resolve_pairing(name, stop, results):
+    """Query the exact QR instance even when adb misses the PTR announcement."""
+    service = "_adb-tls-pairing._tcp.local."
+    try:
+        with Zeroconf(ip_version=IPVersion.V4Only) as zc:
+            while not stop.is_set():
+                info = zc.get_service_info(service, name + "." + service, timeout=1500)
+                if info:
+                    for host in info.parsed_addresses(IPVersion.V4Only):
+                        addr = endpoint(f"{host}:{info.port}")
+                        if addr:
+                            results.put(addr)
+                            return
+                stop.wait(.3)
+    except Exception as error:
+        results.put(type(error).__name__)
 
 
 def pairing_image(name, password):
@@ -213,7 +234,11 @@ class Launcher(QWidget):
         proc.finished.connect(lambda code, status: finish(
             code == 0 and status == QProcess.ExitStatus.NormalExit))
         if secret:
-            proc.started.connect(lambda: proc.write((secret + "\n").encode()))
+            def send_password():
+                proc.write((secret + "\n").encode())
+                proc.closeWriteChannel()
+
+            proc.started.connect(send_password)
         if key[0] != "mirror":
             timeout = QTimer(proc)
             timeout.setSingleShot(True)
@@ -250,19 +275,52 @@ class Launcher(QWidget):
         box.addWidget(status)
         box.addWidget(button("Cancel", dialog.reject))
         self.qr = (name, password, dialog, status)
+        stop = threading.Event()
+        results = SimpleQueue()
+        threading.Thread(target=resolve_pairing, args=(name, stop, results),
+                         daemon=True).start()
+        started = time.monotonic()
+        attempts = 0
+        fallback = ""
+
+        def check():
+            nonlocal attempts, fallback
+            if not self.qr:
+                return
+            if not results.empty():
+                result = results.get()
+                if endpoint(result):
+                    self.accept_qr(result)
+                    return
+                fallback = "Direct lookup unavailable (" + result + "). "
+            if attempts % 4 == 0:
+                self.discover()
+                left = max(0, 120 - int(time.monotonic() - started))
+                status.setText(f"{fallback}Waiting for phone announcement • {left}s remaining")
+            attempts += 1
+
+        status.setWordWrap(True)
         poll = QTimer(dialog)
-        poll.timeout.connect(self.discover)
-        poll.start(1000)
+        poll.timeout.connect(check)
+        poll.start(250)
         expiry = QTimer(dialog)
         expiry.setSingleShot(True)
         expiry.timeout.connect(dialog.reject)
         expiry.start(120000)
         dialog.exec()
+        stop.set()
         if not expiry.isActive():
             self.notice.setText("QR expired. Open Pair with QR for a fresh code.")
         self.qr = None
         poll.stop()
         dialog.deleteLater()
+
+    def accept_qr(self, target):
+        if self.qr:
+            _, password, dialog, _ = self.qr
+            self.qr = None
+            dialog.accept()
+            self.start_pair(target, password)
 
     def discovered(self, ok, output):
         if not ok:
@@ -274,9 +332,7 @@ class Launcher(QWidget):
             name, password, dialog, status = self.qr
             target = records.get((name, "_adb-tls-pairing._tcp"))
             if target:
-                self.qr = None
-                dialog.accept()
-                self.start_pair(target, password)
+                self.accept_qr(target)
         nearby = {addr: (name, kind) for (name, kind), addr in records.items()
                   if kind != "_adb-tls-pairing._tcp"}
         if self.nearby != nearby:
